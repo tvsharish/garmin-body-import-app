@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Garmin Body Import</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#0f766e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Body Import">
+<style>
+  :root {
+    --bg: #f3f4f6; --card: #ffffff; --text: #111827; --muted: #6b7280;
+    --teal: #0f766e; --teal-dark: #0b544e; --danger: #dc2626; --ok: #16a34a; --warn: #d97706;
+    --border: #e5e7eb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#111827; --card:#1f2937; --text:#f3f4f6; --muted:#9ca3af; --border:#374151; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    min-height: 100vh;
+  }
+  header { padding: 20px 20px 8px; display: flex; align-items: center; gap: 10px; }
+  header img { width: 34px; height: 34px; border-radius: 8px; }
+  header h1 { font-size: 1.15rem; margin: 0; }
+  header .gear { margin-left: auto; background: none; border: none; font-size: 1.3rem; color: var(--muted); cursor: pointer; padding: 6px; }
+  main { padding: 8px 20px 40px; max-width: 480px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 20px; margin-bottom: 16px; }
+  .big-btn {
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    width: 100%; padding: 18px; font-size: 1.05rem; font-weight: 600;
+    border-radius: 14px; border: none; background: var(--teal); color: white;
+    cursor: pointer; -webkit-tap-highlight-color: transparent;
+  }
+  .big-btn:active { background: var(--teal-dark); }
+  .big-btn:disabled { opacity: 0.5; }
+  .hint { color: var(--muted); font-size: 0.85rem; margin-top: 10px; line-height: 1.4; }
+  input[type=text], input[type=password] {
+    width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font-size: 1rem; margin-top: 6px;
+  }
+  label { font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+  .row { display: flex; gap: 10px; margin-top: 14px; }
+  .row .big-btn.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+  ul.log { list-style: none; margin: 0; padding: 0; }
+  ul.log li {
+    display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border);
+    font-size: 0.92rem;
+  }
+  ul.log li:last-child { border-bottom: none; }
+  .badge { font-size: 1.1rem; width: 22px; text-align: center; flex-shrink: 0; }
+  .fname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .when { color: var(--muted); font-size: 0.78rem; flex-shrink: 0; }
+  a { color: var(--teal); }
+  #hidden-file { display: none; }
+  .section-title { font-weight: 700; margin: 0 0 12px; font-size: 1rem; }
+  code { background: var(--bg); padding: 2px 5px; border-radius: 4px; font-size: 0.85em; }
+  .close-x { position: absolute; top: 16px; right: 16px; background: none; border: none; font-size: 1.4rem; color: var(--muted); cursor: pointer; }
+  #settings { position: fixed; inset: 0; background: var(--bg); z-index: 20; padding: 20px; display: none; }
+  #settings.open { display: block; }
+</style>
+</head>
+<body>
+
+<header>
+  <img src="icon-192.png" alt="">
+  <h1>Body Import</h1>
+  <button class="gear" id="open-settings" title="Settings">&#9881;&#65039;</button>
+</header>
+
+<main>
+  <div class="card" id="setup-card" style="display:none">
+    <p class="section-title">One-time setup</p>
+    <label for="setup-token">GitHub token (fine-grained PAT, scoped to this repo, Contents: Read and write)</label>
+    <input type="password" id="setup-token" placeholder="github_pat_...">
+    <label for="setup-repo" style="display:block;margin-top:12px">Repo (owner/name)</label>
+    <input type="text" id="setup-repo" placeholder="tvsharish/garmin-body-import" value="tvsharish/garmin-body-import">
+    <div class="row"><button class="big-btn" id="save-token">Save &amp; continue</button></div>
+    <p class="hint">
+      Create the token at
+      <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a>
+      &mdash; pick <b>only this repository</b>, permission <b>Contents: Read and write</b>.
+      It's stored only in this browser (localStorage), never sent anywhere except
+      <code>api.github.com</code>.
+    </p>
+  </div>
+
+  <div class="card" id="main-card" style="display:none">
+    <button class="big-btn" id="pick-btn">&#128248;&nbsp; Add photo</button>
+    <input type="file" id="hidden-file" accept="image/*" multiple>
+    <p class="hint">Photo goes straight into the repo's <code>inbox/</code> folder, which
+      triggers Garmin import automatically. Progress shows below.</p>
+  </div>
+
+  <div class="card" id="log-card" style="display:none">
+    <p class="section-title">Recent uploads</p>
+    <ul class="log" id="log-list"></ul>
+  </div>
+</main>
+
+<div id="settings">
+  <button class="close-x" id="close-settings">&times;</button>
+  <p class="section-title" style="margin-top:8px">Settings</p>
+  <label for="settings-repo">Repo (owner/name)</label>
+  <input type="text" id="settings-repo">
+  <label for="settings-token" style="display:block;margin-top:12px">GitHub token</label>
+  <input type="password" id="settings-token" placeholder="github_pat_...">
+  <div class="row">
+    <button class="big-btn" id="settings-save">Save</button>
+    <button class="big-btn secondary" id="settings-clear">Sign out</button>
+  </div>
+  <p class="hint">Signing out removes the token from this browser only &mdash; it does not revoke it on GitHub.</p>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const LS = { token: "gbi_token", repo: "gbi_repo", log: "gbi_log" };
+
+function getRepo() { return localStorage.getItem(LS.repo) || "tvsharish/garmin-body-import"; }
+function getToken() { return localStorage.getItem(LS.token) || ""; }
+function getLog() { try { return JSON.parse(localStorage.getItem(LS.log) || "[]"); } catch { return []; } }
+function saveLog(log) { localStorage.setItem(LS.log, JSON.stringify(log.slice(0, 20))); }
+
+function render() {
+  const has = !!getToken();
+  $("setup-card").style.display = has ? "none" : "block";
+  $("main-card").style.display = has ? "block" : "none";
+  $("log-card").style.display = getLog().length ? "block" : "none";
+  renderLog();
+}
+
+function badgeFor(status) {
+  return { uploading: "⏳", running: "⚙️", success: "✅", failure: "❌" }[status] || "❓";
+}
+
+function renderLog() {
+  const log = getLog();
+  $("log-list").innerHTML = log.map((item, i) => `
+    <li>
+      <span class="badge">${badgeFor(item.status)}</span>
+      <span class="fname">${item.name}</span>
+      <span class="when">${new Date(item.at).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"})}</span>
+    </li>`).join("");
+}
+
+function updateItem(id, patch) {
+  const log = getLog();
+  const idx = log.findIndex((x) => x.id === id);
+  if (idx === -1) return;
+  log[idx] = { ...log[idx], ...patch };
+  saveLog(log);
+  renderLog();
+}
+
+async function gh(path, opts = {}) {
+  const res = await fetch(`https://api.github.com${path}`, {
+    ...opts,
+    headers: {
+      Authorization: `Bearer ${getToken()}`,
+      Accept: "application/vnd.github+json",
+      ...(opts.headers || {}),
+    },
+  });
+  if (!res.ok) throw new Error(`GitHub API ${res.status}: ${await res.text()}`);
+  return res.json();
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result.split(",")[1]);
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+}
+
+async function pollRun(id, sha, attempt = 0) {
+  if (attempt > 40) { updateItem(id, { status: "failure", note: "timed out waiting for Actions" }); return; }
+  try {
+    const runs = await gh(`/repos/${getRepo()}/actions/runs?per_page=15`);
+    const run = (runs.workflow_runs || []).find((r) => r.head_sha === sha);
+    if (!run) { setTimeout(() => pollRun(id, sha, attempt + 1), 4000); return; }
+    if (run.status !== "completed") {
+      updateItem(id, { status: "running", url: run.html_url });
+      setTimeout(() => pollRun(id, sha, attempt + 1), 4000);
+      return;
+    }
+    updateItem(id, { status: run.conclusion === "success" ? "success" : "failure", url: run.html_url });
+  } catch (e) {
+    updateItem(id, { status: "failure", note: String(e) });
+  }
+}
+
+async function uploadFile(file) {
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const ts = new Date().toISOString().replace(/[:.]/g, "-");
+  const path = `inbox/${ts}-${safeName}`;
+  const entry = { id, name: file.name, status: "uploading", at: Date.now() };
+  const log = getLog();
+  log.unshift(entry);
+  saveLog(log);
+  $("log-card").style.display = "block";
+  renderLog();
+
+  try {
+    const content = await fileToBase64(file);
+    const res = await gh(`/repos/${getRepo()}/contents/${path}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        message: `Add ${safeName} via Body Import app`,
+        content,
+      }),
+    });
+    updateItem(id, { status: "running" });
+    pollRun(id, res.commit.sha);
+  } catch (e) {
+    updateItem(id, { status: "failure", note: String(e) });
+    alert("Upload failed: " + e.message);
+  }
+}
+
+$("open-settings").addEventListener("click", () => {
+  $("settings-repo").value = getRepo();
+  $("settings-token").value = getToken();
+  $("settings").classList.add("open");
+});
+$("close-settings").addEventListener("click", () => $("settings").classList.remove("open"));
+$("settings-save").addEventListener("click", () => {
+  localStorage.setItem(LS.repo, $("settings-repo").value.trim());
+  if ($("settings-token").value.trim()) localStorage.setItem(LS.token, $("settings-token").value.trim());
+  $("settings").classList.remove("open");
+  render();
+});
+$("settings-clear").addEventListener("click", () => {
+  localStorage.removeItem(LS.token);
+  $("settings").classList.remove("open");
+  render();
+});
+$("save-token").addEventListener("click", () => {
+  const t = $("setup-token").value.trim();
+  const r = $("setup-repo").value.trim();
+  if (!t) { alert("Paste a token first"); return; }
+  localStorage.setItem(LS.token, t);
+  localStorage.setItem(LS.repo, r || "tvsharish/garmin-body-import");
+  render();
+});
+$("pick-btn").addEventListener("click", () => $("hidden-file").click());
+$("hidden-file").addEventListener("change", (e) => {
+  [...e.target.files].forEach(uploadFile);
+  e.target.value = "";
+});
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+
+render();
+</script>
+</body>
+</html>
