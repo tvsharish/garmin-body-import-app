@@ -65,6 +65,19 @@
   .close-x { position: absolute; top: 16px; right: 16px; background: none; border: none; font-size: 1.4rem; color: var(--muted); cursor: pointer; }
   #settings { position: fixed; inset: 0; background: var(--bg); z-index: 20; padding: 20px; display: none; }
   #settings.open { display: block; }
+  .review-item { border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+  .review-item:last-child { margin-bottom: 0; }
+  .review-top { display: flex; gap: 12px; align-items: flex-start; }
+  .review-top img { width: 72px; height: 110px; object-fit: cover; object-position: top; border-radius: 8px; border: 1px solid var(--border); flex-shrink: 0; }
+  .review-top .big { font-size: 1.5rem; font-weight: 700; }
+  table.reading { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.9rem; }
+  table.reading td { padding: 4px 0; border-bottom: 1px solid var(--border); }
+  table.reading td:last-child { text-align: right; font-weight: 600; }
+  .check { font-size: 0.82rem; margin-top: 8px; color: var(--muted); }
+  .check.warn { color: var(--warn); font-weight: 700; }
+  .status-line { font-size: 0.85rem; margin-top: 10px; color: var(--muted); }
+  .big-btn.danger { background: transparent; color: var(--danger); border: 1px solid var(--border); }
+  .big-btn.small { padding: 13px; font-size: 0.95rem; }
 </style>
 </head>
 <body>
@@ -95,8 +108,24 @@
   <div class="card" id="main-card" style="display:none">
     <button class="big-btn" id="pick-btn">&#128248;&nbsp; Add photo</button>
     <input type="file" id="hidden-file" accept="image/*" multiple>
-    <p class="hint">Photo goes straight into the repo's <code>inbox/</code> folder, which
-      triggers Garmin import automatically. Progress shows below.</p>
+    <p class="hint">The photo is read automatically, then appears under <b>Review</b> below.
+      Nothing goes to Garmin until you tap <b>Upload to Garmin</b>.</p>
+  </div>
+
+  <div class="card" id="review-card" style="display:none">
+    <p class="section-title">Review before upload</p>
+    <div id="review-list"></div>
+  </div>
+
+  <div class="card" id="waiting-card" style="display:none">
+    <p class="section-title">Waiting to be read</p>
+    <p class="hint" id="waiting-text" style="margin-top:0"></p>
+    <div class="row"><button class="big-btn small" id="retry-btn">Retry reading</button></div>
+  </div>
+
+  <div class="card" id="failed-card" style="display:none">
+    <p class="section-title">Couldn't read</p>
+    <ul class="log" id="failed-list"></ul>
   </div>
 
   <div class="card" id="log-card" style="display:none">
@@ -161,6 +190,7 @@ function updateItem(id, patch) {
 
 async function gh(path, opts = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
+    cache: "no-store",
     ...opts,
     headers: {
       Authorization: `Bearer ${getToken()}`,
@@ -193,6 +223,7 @@ async function pollRun(id, sha, attempt = 0) {
       return;
     }
     updateItem(id, { status: run.conclusion === "success" ? "success" : "failure", url: run.html_url });
+    refreshAll();
   } catch (e) {
     updateItem(id, { status: "failure", note: String(e) });
   }
@@ -227,6 +258,183 @@ async function uploadFile(file) {
   }
 }
 
+/* ---------- Review before upload ---------- */
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const b64utf8 = (s) => btoa(unescape(encodeURIComponent(s)));
+const FIELDS = [
+  ["weight", "Weight", "kg"], ["percent_fat", "Body fat", "%"], ["percent_hydration", "Body water", "%"],
+  ["muscle_mass", "Muscle mass", "kg"], ["bone_mass", "Bone mass", "kg"], ["bmi", "BMI", ""],
+  ["metabolic_age", "Metabolic age", ""], ["visceral_fat_rating", "Visceral fat", ""],
+];
+const photoUrls = new Map();   // stem -> object URL
+const sending = new Set();     // stems whose decision is in flight
+
+async function listDir(dir) {
+  try { return await gh(`/repos/${getRepo()}/contents/${dir}`); }
+  catch (e) { if (String(e).includes(" 404")) return []; throw e; }
+}
+
+async function ghRaw(path) {
+  const res = await fetch(`https://api.github.com/repos/${getRepo()}/contents/${path}`, {
+    cache: "no-store",
+    headers: { Authorization: `Bearer ${getToken()}`, Accept: "application/vnd.github.raw+json" },
+  });
+  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  return res;
+}
+
+async function putFile(path, text, message) {
+  return gh(`/repos/${getRepo()}/contents/${path}`, {
+    method: "PUT",
+    body: JSON.stringify({ message, content: b64utf8(text) }),
+  });
+}
+
+async function photoFor(stem, source) {
+  if (photoUrls.has(stem)) return photoUrls.get(stem);
+  try {
+    const blob = await (await ghRaw(`pending/${source}`)).blob();
+    const url = URL.createObjectURL(blob);
+    photoUrls.set(stem, url);
+    return url;
+  } catch { return ""; }
+}
+
+function readingHtml(stem, meta, photo) {
+  if (meta.kind === "fit") {
+    return `<div class="review-item" data-stem="${esc(stem)}">
+      <div class="big">FIT file</div><div class="hint">${esc(meta.file)}</div>${buttonsHtml(stem, "FIT file")}</div>`;
+  }
+  const r = meta.record || {};
+  const rows = FIELDS.filter(([k]) => r[k] !== null && r[k] !== undefined)
+    .map(([k, label, unit]) => `<tr><td>${label}</td><td>${esc(r[k])}${unit ? " " + unit : ""}</td></tr>`).join("");
+  const when = r.dated_from_image ? esc(r.timestamp) : `${esc(r.timestamp)} <i>(no date on photo &mdash; upload time)</i>`;
+  const check = meta.check ? `<div class="check ${meta.check.startsWith("WARNING") ? "warn" : ""}">${esc(meta.check)}</div>` : "";
+  return `<div class="review-item" data-stem="${esc(stem)}">
+    <div class="review-top">${photo ? `<img src="${photo}" alt="">` : ""}
+      <div><div class="big">${esc(r.weight)} kg</div><div class="hint" style="margin-top:2px">${when}</div></div></div>
+    <table class="reading">${rows}</table>${check}
+    ${buttonsHtml(stem, r.weight + " kg")}
+    <div class="status-line" id="st-${esc(stem)}"></div></div>`;
+}
+
+function buttonsHtml(stem, label) {
+  return `<div class="row">
+    <button class="big-btn small" data-act="ok" data-stem="${esc(stem)}" data-label="${esc(label)}">Upload to Garmin</button>
+    <button class="big-btn small danger" data-act="skip" data-stem="${esc(stem)}" data-label="${esc(label)}">Discard</button></div>`;
+}
+
+async function refreshReview() {
+  const items = (await listDir("pending")).filter((f) => f.name.endsWith(".json"));
+  const box = $("review-list");
+  const keep = new Set(items.map((f) => f.name.replace(/\.json$/, "")));
+  [...box.children].forEach((el) => { if (!keep.has(el.dataset.stem) && !sending.has(el.dataset.stem)) el.remove(); });
+  for (const f of items) {
+    const stem = f.name.replace(/\.json$/, "");
+    if (box.querySelector(`[data-stem="${CSS.escape(stem)}"]`) || sending.has(stem)) continue;
+    try {
+      const meta = JSON.parse(await (await ghRaw(f.path)).text());
+      const photo = meta.kind === "body" ? await photoFor(stem, meta.source) : "";
+      box.insertAdjacentHTML("beforeend", readingHtml(stem, meta, photo));
+    } catch { /* file mid-commit; next refresh will get it */ }
+  }
+  $("review-card").style.display = box.children.length ? "block" : "none";
+}
+
+async function refreshWaiting() {
+  const stuck = (await listDir("inbox")).filter((f) => {
+    if (f.type !== "file" || f.name.startsWith(".")) return false;
+    const m = f.name.match(/^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/);
+    const t = m ? Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`) : 0;
+    return Date.now() - t > 3 * 60 * 1000;      // give a fresh upload 3 minutes to be read
+  });
+  $("waiting-card").style.display = stuck.length ? "block" : "none";
+  $("waiting-text").textContent = stuck.length
+    ? `${stuck.length} photo${stuck.length > 1 ? "s" : ""} couldn't be read yet (the reading service was busy or over its limit). Try again now or later.`
+    : "";
+}
+
+async function refreshFailed() {
+  const files = (await listDir("failed")).filter((f) => f.name.endsWith(".json")).slice(-5).reverse();
+  const rows = [];
+  for (const f of files) {
+    try {
+      const j = JSON.parse(await (await ghRaw(f.path)).text());
+      if (Date.now() - Date.parse(j.at || 0) < 24 * 3600 * 1000) rows.push(j);
+    } catch { /* ignore */ }
+  }
+  $("failed-list").innerHTML = rows.map((j) => `<li><span class="badge">&#10060;</span>
+    <span class="fname" style="white-space:normal">${esc(j.source)}<br><span class="when">${esc(j.reason)}</span></span></li>`).join("");
+  $("failed-card").style.display = rows.length ? "block" : "none";
+}
+
+let refreshing = false;
+async function refreshAll() {
+  if (!getToken() || refreshing || document.hidden) return;
+  refreshing = true;
+  try { await Promise.all([refreshReview(), refreshWaiting(), refreshFailed()]); }
+  catch (e) { console.warn("refresh failed", e); }
+  finally { refreshing = false; }
+}
+
+async function pollResult(logId, stem, sentAt, attempt = 0) {
+  if (attempt > 45) { updateItem(logId, { status: "failure", note: "no answer yet - check again later" }); return; }
+  try {
+    const res = await (await ghRaw(`results/${stem}.json`)).json();
+    if (Date.parse(res.at) >= sentAt - 5000) {
+      updateItem(logId, { status: res.status === "error" ? "failure" : "success", note: res.message });
+      const st = document.getElementById(`st-${stem}`);
+      if (st) st.textContent = res.message;
+      sending.delete(stem);
+      alert(res.message);
+      refreshAll();
+      return;
+    }
+  } catch { /* not there yet */ }
+  setTimeout(() => pollResult(logId, stem, sentAt, attempt + 1), 5000);
+}
+
+async function decide(stem, decision, label) {
+  const sentAt = Date.now();
+  sending.add(stem);
+  const item = document.querySelector(`.review-item[data-stem="${CSS.escape(stem)}"]`);
+  if (item) item.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  const st = document.getElementById(`st-${stem}`);
+  if (st) st.textContent = decision === "ok" ? "Sending to Garmin..." : "Discarding...";
+  const logId = `d-${sentAt}`;
+  const log = getLog();
+  log.unshift({ id: logId, name: `${decision === "ok" ? "Upload" : "Discard"}: ${label}`, status: "running", at: sentAt });
+  saveLog(log); $("log-card").style.display = "block"; renderLog();
+  try {
+    await putFile(`decisions/${stem}.json`, JSON.stringify({ decision }), `Decision ${decision}: ${stem}`);
+    pollResult(logId, stem, sentAt);
+  } catch (e) {
+    sending.delete(stem);
+    if (item) item.querySelectorAll("button").forEach((b) => (b.disabled = false));
+    if (st) st.textContent = "";
+    updateItem(logId, { status: "failure", note: String(e) });
+    alert("Could not send your choice: " + e.message);
+  }
+}
+
+$("review-list").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  if (b.dataset.act === "skip" && !confirm("Discard this reading? Nothing will be sent to Garmin.")) return;
+  decide(b.dataset.stem, b.dataset.act, b.dataset.label);
+});
+$("retry-btn").addEventListener("click", async () => {
+  $("retry-btn").disabled = true;
+  try {
+    await putFile(`retry/${Date.now()}.txt`, "retry", "Retry reading photos");
+    $("waiting-text").textContent = "Retrying... this takes a minute or two.";
+    setTimeout(refreshAll, 90000);
+  } catch (e) { alert("Retry failed: " + e.message); }
+  setTimeout(() => ($("retry-btn").disabled = false), 15000);
+});
+document.addEventListener("visibilitychange", refreshAll);
+setInterval(refreshAll, 20000);
+
 $("open-settings").addEventListener("click", () => {
   $("settings-repo").value = getRepo();
   $("settings-token").value = getToken();
@@ -251,6 +459,7 @@ $("save-token").addEventListener("click", () => {
   localStorage.setItem(LS.token, t);
   localStorage.setItem(LS.repo, r || "tvsharish/garmin-body-import");
   render();
+  refreshAll();
 });
 $("pick-btn").addEventListener("click", () => $("hidden-file").click());
 $("hidden-file").addEventListener("change", (e) => {
@@ -263,6 +472,7 @@ if ("serviceWorker" in navigator) {
 }
 
 render();
+refreshAll();
 </script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-const CACHE = "body-import-v1";
+const CACHE = "body-import-v2";   // bump on every change so installed copies update
 const SHELL = ["./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (e) => {
